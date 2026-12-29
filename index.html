@@ -1286,7 +1286,7 @@
   const fxCtx = fxCanvas.getContext('2d');
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   // Tone mapping & sRGB encoding performed once inside the selective bloom ACES Filmic composite shader
@@ -2887,15 +2887,17 @@
       this.resetCloth();
     }
 
-    startMove(name) {
+    startMove(name, silent = false) {
       const m = MOVES[name]; if (!m) return;
       this.state = 'attack'; this.moveName = name; this.moveHit = false; this.stateTimer = 0;
       const spd = WEAPONS[this.weaponKey].speedMul;
       this.vx = this.facing * m.lunge * (m.kind === 'special' ? 1.15 : 0.85);
-      AudioFX.whoosh(spd * (m.heavy ? 0.78 : 1.08), this.weaponKey);
-      if (m.kind === 'special') {
-        AudioFX.special(); this.invuln = 0.25; this.energy = 0; addShake(0.55);
-        spawnBurst(this.x, this.y + 1.25, WEAPONS[this.weaponKey].hex, 18); spawnFlare(this.x, this.y + 1.25, "#ff77e9", 1.35, 0.55);
+      if (!silent) {
+        AudioFX.whoosh(spd * (m.heavy ? 0.78 : 1.08), this.weaponKey);
+        if (m.kind === 'special') {
+          AudioFX.special(); this.invuln = 0.25; this.energy = 0; addShake(0.55);
+          spawnBurst(this.x, this.y + 1.25, WEAPONS[this.weaponKey].hex, 18); spawnFlare(this.x, this.y + 1.25, "#ff77e9", 1.35, 0.55);
+        }
       }
       if (name === 'slash1') { this.comboStep = 1; this.comboWindow = 0.55; }
       else if (name === 'slash2') { this.comboStep = 2; this.comboWindow = 0.58; }
@@ -3428,10 +3430,11 @@
     f.guard = snap.guard;
     f.facing = snap.facing;
     if (snap.state === 'ko' && f.state !== 'ko') { f.state = 'ko'; f.stateTimer = 0; }
-    else if (snap.state === 'attack' && f.state !== 'attack' && snap.moveName) {
-      f.startMove(snap.moveName);
-    } else if (['idle', 'walk', 'crouch', 'block', 'hitstun'].includes(snap.state) && f.state !== 'ko' && (isRemote || snap.state === 'hitstun')) {
-      f.state = snap.state;
+    else if (snap.state === 'attack' && snap.moveName && (f.state !== 'attack' || f.moveName !== snap.moveName)) {
+      // Only trigger silent startMove for remote fighter; keep local Guest predictions responsive
+      if (isRemote && f === player) f.startMove(snap.moveName, true);
+    } else if (['idle', 'walk', 'crouch', 'block', 'hitstun'].includes(snap.state) && f.state !== 'ko') {
+      if (f === player || snap.state === 'hitstun' || snap.state === 'block') f.state = snap.state;
     }
   }
   function handleNetPacket(msg) {
@@ -4123,23 +4126,36 @@
             resolveHit(player, enemy); resolveHit(enemy, player);
             if (roundTimer <= 0) { roundTimer = 0; endRound(player.hp >= enemy.hp); }
           } else if (net.role === 'guest') {
-            // Guest: local movement responsiveness + smooth lerp for remote host fighter
+            // Guest: delta-send input only on change (or 120ms heartbeat) to eliminate DataChannel congestion
             const mvX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+            const sig = mvX + ':' + (input.up ? 1 : 0) + ':' + (input.down ? 1 : 0);
             net.stateAccum += rawDt;
-            if (net.stateAccum >= 0.05) {
+            if (sig !== net.lastInputSig || net.stateAccum >= 0.12) {
+              net.lastInputSig = sig;
               net.stateAccum = 0;
               netSend({ type: 'INPUT', moveX: mvX, up: input.up, down: input.down, action: null, comboStep: enemy.comboStep, timestamp: Date.now() });
             }
-            const lk = 1 - Math.exp(-16 * rawDt);
+            // Instant local prediction for Guest fighter (enemy)
+            if (!['hitstun', 'ko', 'attack', 'dash', 'block'].includes(enemy.state)) {
+              if (input.up && enemy.grounded) { enemy.vy = 13.5; enemy.vx = mvX * 5.2; enemy.grounded = false; enemy.state = 'jump'; }
+              else if (!enemy.grounded) enemy.vx = mvX * 4.4;
+              else if (input.down) { enemy.state = 'crouch'; enemy.vx = 0; }
+              else if (mvX !== 0) { enemy.state = 'walk'; enemy.vx = mvX * (mvX === enemy.facing ? 4.8 : 3.7); }
+              else { enemy.state = 'idle'; enemy.vx = 0; }
+            }
+            enemy.update(dt, player);
+            // Smooth dead-reckoning reconciliation with Host snapshots
+            const lk = 1 - Math.exp(-18 * rawDt);
             if (net.targetP1) {
               player.x += (net.targetP1.x - player.x) * lk;
               player.y += (net.targetP1.y - player.y) * lk;
+              player.syncRig(now * 0.001);
             }
             if (net.targetP2) {
-              enemy.x += (net.targetP2.x - enemy.x) * lk;
-              enemy.y += (net.targetP2.y - enemy.y) * lk;
+              const driftX = net.targetP2.x - enemy.x;
+              if (Math.abs(driftX) > 0.25) enemy.x += driftX * 0.35;
+              if (Math.abs(net.targetP2.y - enemy.y) > 0.25) enemy.y += (net.targetP2.y - enemy.y) * 0.35;
             }
-            player.syncRig(now * 0.001); enemy.syncRig(now * 0.001);
           }
         } else if (mode === 'roundEnd') {
           modeTimer -= rawDt; timeScale += (1 - timeScale) * Math.min(1, rawDt * 0.9);
@@ -4159,7 +4175,7 @@
       }
       if (net.role === 'host') {
         net.stateAccum += rawDt;
-        if (net.stateAccum >= 1 / 30) {
+        if (net.stateAccum >= 1 / 20) {
           net.stateAccum = 0;
           const pack = (f) => ({ x: +f.x.toFixed(3), y: +f.y.toFixed(3), hp: f.hp, energy: f.energy, guard: Math.round(f.guard), state: f.state, moveName: f.moveName, comboStep: f.comboStep, facing: f.facing });
           netSend({ type: 'STATE', p1: pack(player), p2: pack(enemy), timer: roundTimer, pWins, eWins, roundNum, mode });

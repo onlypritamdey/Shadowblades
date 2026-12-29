@@ -3429,12 +3429,19 @@
     f.energy = snap.energy;
     f.guard = snap.guard;
     f.facing = snap.facing;
-    if (snap.state === 'ko' && f.state !== 'ko') { f.state = 'ko'; f.stateTimer = 0; }
-    else if (snap.state === 'attack' && snap.moveName && (f.state !== 'attack' || f.moveName !== snap.moveName)) {
-      // Only trigger silent startMove for remote fighter; keep local Guest predictions responsive
-      if (isRemote && f === player) f.startMove(snap.moveName, true);
-    } else if (['idle', 'walk', 'crouch', 'block', 'hitstun'].includes(snap.state) && f.state !== 'ko') {
-      if (f === player || snap.state === 'hitstun' || snap.state === 'block') f.state = snap.state;
+    if (snap.state === 'ko' && f.state !== 'ko') { f.state = 'ko'; f.stateTimer = 0; return; }
+    // For remote fighter (Host seen by Guest): mirror state cleanly without resetting timers every tick
+    if (f === player) {
+      if (snap.state === 'attack' && snap.moveName && (f.state !== 'attack' || f.moveName !== snap.moveName)) {
+        f.startMove(snap.moveName, true);
+      } else if (snap.state !== 'attack' && f.state !== 'ko') {
+        f.state = snap.state;
+      }
+    } else {
+      // For local Guest fighter (enemy): only override on authoritative hitstun/block/ko
+      if (snap.state === 'hitstun' || snap.state === 'block') {
+        f.state = snap.state;
+      }
     }
   }
   function handleNetPacket(msg) {
@@ -4135,7 +4142,7 @@
               net.stateAccum = 0;
               netSend({ type: 'INPUT', moveX: mvX, up: input.up, down: input.down, action: null, comboStep: enemy.comboStep, timestamp: Date.now() });
             }
-            // Instant local prediction for Guest fighter (enemy)
+            // Instant local prediction for Guest fighter (enemy) — 0ms input latency
             if (!['hitstun', 'ko', 'attack', 'dash', 'block'].includes(enemy.state)) {
               if (input.up && enemy.grounded) { enemy.vy = 13.5; enemy.vx = mvX * 5.2; enemy.grounded = false; enemy.state = 'jump'; }
               else if (!enemy.grounded) enemy.vx = mvX * 4.4;
@@ -4144,17 +4151,32 @@
               else { enemy.state = 'idle'; enemy.vx = 0; }
             }
             enemy.update(dt, player);
-            // Smooth dead-reckoning reconciliation with Host snapshots
-            const lk = 1 - Math.exp(-18 * rawDt);
+
+            // Continuously advance remote fighter (Host) animation clock & walkPhase so limbs never freeze
+            player.stateTimer += dt;
+            if (player.flash > 0) player.flash -= dt;
+            if (player.state === 'walk') player.walkPhase += dt * 11.5;
+            else if (player.state === 'idle') player.walkPhase += dt * 3.1;
+            const lk = 1 - Math.exp(-16 * rawDt);
             if (net.targetP1) {
               player.x += (net.targetP1.x - player.x) * lk;
               player.y += (net.targetP1.y - player.y) * lk;
-              player.syncRig(now * 0.001);
             }
+            player.syncRig(now * 0.001);
+            if (player.scarfCloth && player.rig.scarfAnchor) {
+              const wa = player.rig.scarfAnchor.getWorldPosition(player._tmpV1 || (player._tmpV1 = new THREE.Vector3()));
+              player.scarfCloth.step(dt, wa.x, wa.y, wa.z, player.facing, now * 0.001, false);
+            }
+            if (player.sashCloth && player.rig.sashAnchor) {
+              const wb = player.rig.sashAnchor.getWorldPosition(player._tmpV2 || (player._tmpV2 = new THREE.Vector3()));
+              player.sashCloth.step(dt, wb.x, wb.y, wb.z, player.facing, now * 0.001, false);
+            }
+
+            // Soft reconciliation only on meaningful drift (> 0.65m) so local Guest movement never snags
             if (net.targetP2) {
               const driftX = net.targetP2.x - enemy.x;
-              if (Math.abs(driftX) > 0.25) enemy.x += driftX * 0.35;
-              if (Math.abs(net.targetP2.y - enemy.y) > 0.25) enemy.y += (net.targetP2.y - enemy.y) * 0.35;
+              if (Math.abs(driftX) > 0.65) enemy.x += driftX * 0.25;
+              if (Math.abs(net.targetP2.y - enemy.y) > 0.65) enemy.y += (net.targetP2.y - enemy.y) * 0.25;
             }
           }
         } else if (mode === 'roundEnd') {
@@ -4175,7 +4197,7 @@
       }
       if (net.role === 'host') {
         net.stateAccum += rawDt;
-        if (net.stateAccum >= 1 / 20) {
+        if (net.stateAccum >= 1 / 25) {
           net.stateAccum = 0;
           const pack = (f) => ({ x: +f.x.toFixed(3), y: +f.y.toFixed(3), hp: f.hp, energy: f.energy, guard: Math.round(f.guard), state: f.state, moveName: f.moveName, comboStep: f.comboStep, facing: f.facing });
           netSend({ type: 'STATE', p1: pack(player), p2: pack(enemy), timer: roundTimer, pWins, eWins, roundNum, mode });

@@ -4331,15 +4331,42 @@
     document.getElementById('pvp-host-panel').classList.remove('hidden');
     document.getElementById('pvp-room-code').textContent = net.roomId;
     document.getElementById('pvp-host-status').textContent = 'Waiting for opponent...';
-    net.peer = new Peer(net.roomId);
-    net.peer.on('open', () => { document.getElementById('pvp-host-status').textContent = 'Room ready — waiting for opponent...'; });
-    net.peer.on('connection', (conn) => { document.getElementById('pvp-host-status').textContent = 'Opponent connected! Launching...'; bindConn(conn); });
-    net.peer.on('error', (err) => { document.getElementById('pvp-host-status').textContent = 'Connection error: ' + (err.type || err.message); });
+    const peerCfg = {
+      debug: 0,
+      config: { iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:global.stun.twilio.com:3478' }
+      ]}
+    };
+    net.peer = new Peer(net.roomId, peerCfg);
+    net.peer.on('open', (id) => {
+      document.getElementById('pvp-room-code').textContent = id;
+      document.getElementById('pvp-host-status').textContent = 'Room ready — share code & keep this tab open!';
+    });
+    net.peer.on('disconnected', () => {
+      if (net.peer && !net.peer.destroyed) net.peer.reconnect();
+    });
+    net.peer.on('connection', (conn) => {
+      document.getElementById('pvp-host-status').textContent = 'Opponent connected! Launching...';
+      bindConn(conn);
+    });
+    net.peer.on('error', (err) => {
+      if (err.type === 'unavailable-id') {
+        net.roomId = makeRoomCode();
+        document.getElementById('pvp-host-status').textContent = 'Code busy — tap CREATE ROOM again.';
+      } else {
+        document.getElementById('pvp-host-status').textContent = 'Connection error: ' + (err.type || err.message);
+      }
+    });
   });
   document.getElementById('btn-pvp-copy').addEventListener('click', () => {
     if (navigator.clipboard) navigator.clipboard.writeText(net.roomId).catch(() => {});
     document.getElementById('btn-pvp-copy').textContent = 'COPIED!';
     setTimeout(() => { document.getElementById('btn-pvp-copy').textContent = 'COPY CODE'; }, 1200);
+  });
+  document.getElementById('pvp-code-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('btn-pvp-connect').click();
   });
   document.getElementById('btn-pvp-join-open').addEventListener('click', () => {
     document.getElementById('pvp-choice').classList.add('hidden');
@@ -4348,16 +4375,38 @@
   });
   document.getElementById('btn-pvp-connect').addEventListener('click', () => {
     if (typeof Peer === 'undefined') { document.getElementById('pvp-join-status').textContent = 'PeerJS failed to load. Check connection.'; return; }
-    const code = document.getElementById('pvp-code-input').value.trim().toUpperCase();
-    if (!code) { document.getElementById('pvp-join-status').textContent = 'Enter a valid code'; return; }
+    let code = document.getElementById('pvp-code-input').value.replace(/\s+/g, '').toUpperCase();
+    if (/^\d{4}$/.test(code)) code = 'DOJO-' + code;
+    document.getElementById('pvp-code-input').value = code;
+    if (!/^DOJO-\d{4}$/.test(code)) {
+      document.getElementById('pvp-join-status').textContent = 'Enter code like DOJO-4829 (or just 4829)';
+      return;
+    }
     netCleanup(false); net.role = 'guest';
     document.getElementById('pvp-join-status').textContent = 'Connecting to ' + code + '...';
-    net.peer = new Peer();
+    const peerCfg = {
+      debug: 0,
+      config: { iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:global.stun.twilio.com:3478' }
+      ]}
+    };
+    net.peer = new Peer(peerCfg);
     net.peer.on('open', () => {
       const conn = net.peer.connect(code, { reliable: false });
       bindConn(conn);
     });
-    net.peer.on('error', (err) => { document.getElementById('pvp-join-status').textContent = 'Failed: ' + (err.type || err.message); });
+    net.peer.on('disconnected', () => {
+      if (net.peer && !net.peer.destroyed) net.peer.reconnect();
+    });
+    net.peer.on('error', (err) => {
+      if (err.type === 'peer-unavailable') {
+        document.getElementById('pvp-join-status').textContent = 'Room ' + code + ' not found — check code & keep host tab open.';
+      } else {
+        document.getElementById('pvp-join-status').textContent = 'Failed: ' + (err.type || err.message);
+      }
+    });
   });
   document.getElementById('btn-next').addEventListener('click', () => startMatch(stageIdx < MASTERS.length - 1 ? stageIdx + 1 : 0));
 

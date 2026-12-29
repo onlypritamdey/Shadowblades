@@ -1303,7 +1303,7 @@
   const keyLight = new THREE.DirectionalLight(0xffe4bc, 2.3);
   keyLight.position.set(-4.5, 10, 6.5);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.mapSize.set(1024, 1024);
   keyLight.shadow.camera.near = 1; keyLight.shadow.camera.far = 32;
   keyLight.shadow.camera.left = -11; keyLight.shadow.camera.right = 11;
   keyLight.shadow.camera.top = 8; keyLight.shadow.camera.bottom = -5;
@@ -1970,7 +1970,7 @@
         applySSS(paperMat, 0xffaa33, 2.0, 1.35, 0.35);
         const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.32, 24, 20), paperMat);
         bulb.scale.set(0.85, 1.25, 0.85); lg.add(bulb);
-        const pt = new THREE.PointLight(0xff8833, 2.6, 11); lg.add(pt);
+        // removed redundant PointLight for 60fps mobile perf (additive glow halo retained)
         const hSprite = new THREE.Sprite(new THREE.SpriteMaterial({
           map: additiveGlowTex, color: 0xffaa44, transparent: true, opacity: 0.48,
           blending: THREE.AdditiveBlending, depthWrite: false
@@ -2021,10 +2021,13 @@
         const capBot = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.14, 0.05, 20), pillarCapMat);
         capBot.position.y = -0.23; plg.add(capBot);
 
-        // Warm amber point light illuminating wooden floor planks, shoji screens & armor rims
-        const pt = new THREE.PointLight(0xff8c2b, 2.4, 10.5, 2);
-        pt.position.set(0, 0, 0.12);
-        plg.add(pt);
+        // Warm amber point light on inner pillars only (saves 2x per-pixel light passes)
+        let pt = null;
+        if (idx === 1 || idx === 2) {
+          pt = new THREE.PointLight(0xff8c2b, 3.1, 13.5, 2);
+          pt.position.set(0, 0, 0.12);
+          plg.add(pt);
+        }
         const halo = new THREE.Sprite(new THREE.SpriteMaterial({
           map: additiveGlowTex, color: 0xff9a3c, transparent: true, opacity: 0.42,
           blending: THREE.AdditiveBlending, depthWrite: false
@@ -2074,10 +2077,7 @@
         stalk.position.set(bx, 2.4, -5.35); stalk.rotation.z = (bi % 2 === 0 ? 0.06 : -0.05);
         envGroup.add(stalk);
       });
-      [-5.0, 5.0].forEach(bx => {
-        const bl = new THREE.PointLight(0xff8e36, 2.8, 12);
-        bl.position.set(bx, 2.3, -6.2); envGroup.add(bl);
-      });
+      // shoji glow handled via emissive washi texture + SSS (saves 2 PointLights)
 
       // Traditional wooden katana-kake weapon racks beside the inner red pillars
       const rackWoodMat = new THREE.MeshStandardMaterial({ color: 0x2a1410, roughness: 0.62, normalMap: armorPBR.normalMap });
@@ -3932,7 +3932,7 @@
       uniform vec2 uDir;
       varying vec2 vUv;
       void main() {
-        vec2 stepUv = uTexel * uDir * 1.45;
+        vec2 stepUv = uTexel * uDir * 1.85;
         vec3 sum = texture2D(tDiffuse, vUv).rgb * 0.227027;
         sum += texture2D(tDiffuse, vUv + stepUv * 1.0).rgb * 0.1945946;
         sum += texture2D(tDiffuse, vUv - stepUv * 1.0).rgb * 0.1945946;
@@ -3994,7 +3994,7 @@
     if (!sceneRT) { renderer.render(scene, camera); return; }
     // 1. Render main 3D scene to offscreen RT
     renderer.setRenderTarget(sceneRT);
-    renderWithSelectiveBloom();
+    renderer.render(scene, camera);
 
     // 2. Selective luminance threshold extract
     ppQuad.material = thresholdMat;
@@ -4004,7 +4004,7 @@
 
     // 3. Two-pass separable Gaussian blur (H -> V, repeated once for wide filmic halo)
     ppQuad.material = blurMat;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 1; i++) {
       blurMat.uniforms.tDiffuse.value = bloomRT1.texture;
       blurMat.uniforms.uDir.value.set(1.0, 0.0);
       renderer.setRenderTarget(bloomRT2);

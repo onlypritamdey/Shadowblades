@@ -3388,10 +3388,13 @@
   // ==================== SERVERLESS PVP MULTIPLAYER (PeerJS WebRTC) ====================
   const net = {
     active: false, role: null, peer: null, conn: null, roomId: '',
-    pingMs: 0, pingTimer: 0, stateAccum: 0,
+    pingMs: 0, pingTimer: 0, stateAccum: 0, simAccum: 0,
+    lastInputSig: '', lastHostSig: '',
     guestInput: { moveX: 0, up: false, down: false, action: null },
+    hostInput:  { moveX: 0, up: false, down: false, action: null },
     remoteRematch: false, localRematch: false,
-    targetP1: null, targetP2: null
+    targetP1: null, targetP2: null,
+    fpsFrames: 0, fpsTimer: 0, fps: 60
   };
   const pingBadge = document.getElementById('ping-badge');
   const pvpEl = document.getElementById('pvp-overlay');
@@ -3449,7 +3452,7 @@
     if (msg.type === 'PING') { netSend({ type: 'PONG', ts: msg.ts }); return; }
     if (msg.type === 'PONG') {
       net.pingMs = Math.max(1, Math.round(performance.now() - msg.ts));
-      pingBadge.textContent = `PING: ${net.pingMs} ms`;
+      pingBadge.textContent = `PING: ${net.pingMs}ms • ${net.fps} FPS`;
       return;
     }
     if (msg.type === 'START_MATCH') {
@@ -3483,6 +3486,13 @@
       net.guestInput.up = !!msg.up;
       net.guestInput.down = !!msg.down;
       if (msg.action) net.guestInput.action = msg.action;
+      return;
+    }
+    if (msg.type === 'HOST_INPUT' && net.role === 'guest') {
+      net.hostInput.moveX = msg.moveX || 0;
+      net.hostInput.up = !!msg.up;
+      net.hostInput.down = !!msg.down;
+      if (msg.action) net.hostInput.action = msg.action;
       return;
     }
     if (msg.type === 'STATE' && net.role === 'guest') {
@@ -3552,6 +3562,31 @@
     pingBadge.classList.remove('hidden');
     startRound();
   }
+  function applyNetFighterInput(f, inp) {
+    if (['hitstun', 'ko', 'attack', 'dash', 'block'].includes(f.state)) return;
+    if (inp.action) {
+      const act = inp.action; inp.action = null;
+      if (act === 'special' && f.energy >= 100) f.startMove('special');
+      else if (act === 'dash' && f.grounded) f.startDash(inp.moveX !== 0 ? inp.moveX : f.facing);
+      else if (act === 'slash') {
+        if (inp.down) f.startMove('slashLow');
+        else if (inp.up) f.startMove('slashUp');
+        else if (f.comboWindow > 0 && f.comboStep === 1) f.startMove('slash2');
+        else if (f.comboWindow > 0 && f.comboStep === 2) f.startMove('slash3');
+        else f.startMove('slash1');
+      } else if (act === 'kick') {
+        if (inp.down) f.startMove('kickLow');
+        else if (inp.up || !f.grounded) f.startMove('kickUp');
+        else f.startMove('kick');
+      }
+      return;
+    }
+    if (inp.up && f.grounded) { f.vy = 13.5; f.vx = inp.moveX * 5.2; f.grounded = false; f.state = 'jump'; AudioFX.whoosh(1.2); return; }
+    if (!f.grounded) { f.vx = inp.moveX * 4.4; return; }
+    if (inp.down) { f.state = 'crouch'; f.vx = 0; return; }
+    if (inp.moveX !== 0) { f.state = 'walk'; f.vx = inp.moveX * (inp.moveX === f.facing ? 4.8 : 3.7); }
+    else { f.state = 'idle'; f.vx = 0; }
+  }
   function applyGuestInputOnHost() {
     if (['hitstun', 'ko', 'attack', 'dash', 'block'].includes(enemy.state)) return;
     const gi = net.guestInput;
@@ -3592,6 +3627,10 @@
         else if (act === 'dash' && enemy.grounded) enemy.startDash(mvX !== 0 ? mvX : enemy.facing);
       }
       return;
+    }
+    if (net.active && net.role === 'host') {
+      const hmvX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      netSend({ type: 'HOST_INPUT', moveX: hmvX, up: input.up, down: input.down, action: act, timestamp: Date.now() });
     }
     if (['hitstun', 'ko', 'dash'].includes(player.state)) return;
     const fwd = (player.facing === 1 && input.right) || (player.facing === -1 && input.left);
@@ -4128,55 +4167,57 @@
             resolveHit(player, enemy); resolveHit(enemy, player);
             if (roundTimer <= 0) { roundTimer = 0; endRound(player.hp >= enemy.hp); }
           } else if (net.role === 'host') {
-            roundTimer -= dt; updatePlayerControl(); applyGuestInputOnHost();
-            player.update(dt, enemy); enemy.update(dt, player);
-            resolveHit(player, enemy); resolveHit(enemy, player);
+            // Delta-send Host movement inputs so Guest simulates P1 natively at 60Hz
+            const hmvX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+            const hSig = hmvX + ':' + (input.up ? 1 : 0) + ':' + (input.down ? 1 : 0);
+            if (hSig !== net.lastHostSig) {
+              net.lastHostSig = hSig;
+              netSend({ type: 'HOST_INPUT', moveX: hmvX, up: input.up, down: input.down, action: null, timestamp: Date.now() });
+            }
+            // Fixed-timestep 60Hz deterministic simulation
+            const FIXED_DT = 1 / 60;
+            net.simAccum = Math.min(0.05, net.simAccum + dt);
+            while (net.simAccum >= FIXED_DT) {
+              net.simAccum -= FIXED_DT;
+              roundTimer -= FIXED_DT;
+              updatePlayerControl();
+              applyNetFighterInput(enemy, net.guestInput);
+              player.update(FIXED_DT, enemy);
+              enemy.update(FIXED_DT, player);
+              resolveHit(player, enemy);
+              resolveHit(enemy, player);
+            }
             if (roundTimer <= 0) { roundTimer = 0; endRound(player.hp >= enemy.hp); }
           } else if (net.role === 'guest') {
-            // Guest: delta-send input only on change (or 120ms heartbeat) to eliminate DataChannel congestion
+            // Delta-send Guest movement inputs immediately on change
             const mvX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
             const sig = mvX + ':' + (input.up ? 1 : 0) + ':' + (input.down ? 1 : 0);
-            net.stateAccum += rawDt;
-            if (sig !== net.lastInputSig || net.stateAccum >= 0.12) {
+            if (sig !== net.lastInputSig) {
               net.lastInputSig = sig;
-              net.stateAccum = 0;
               netSend({ type: 'INPUT', moveX: mvX, up: input.up, down: input.down, action: null, comboStep: enemy.comboStep, timestamp: Date.now() });
             }
-            // Instant local prediction for Guest fighter (enemy) — 0ms input latency
-            if (!['hitstun', 'ko', 'attack', 'dash', 'block'].includes(enemy.state)) {
-              if (input.up && enemy.grounded) { enemy.vy = 13.5; enemy.vx = mvX * 5.2; enemy.grounded = false; enemy.state = 'jump'; }
-              else if (!enemy.grounded) enemy.vx = mvX * 4.4;
-              else if (input.down) { enemy.state = 'crouch'; enemy.vx = 0; }
-              else if (mvX !== 0) { enemy.state = 'walk'; enemy.vx = mvX * (mvX === enemy.facing ? 4.8 : 3.7); }
-              else { enemy.state = 'idle'; enemy.vx = 0; }
+            // Dual-peer Fixed-Timestep 60Hz simulation: BOTH fighters move silk-smooth locally!
+            const FIXED_DT = 1 / 60;
+            net.simAccum = Math.min(0.05, net.simAccum + dt);
+            while (net.simAccum >= FIXED_DT) {
+              net.simAccum -= FIXED_DT;
+              applyNetFighterInput(player, net.hostInput);
+              applyNetFighterInput(enemy, { moveX: mvX, up: input.up, down: input.down, action: null });
+              player.update(FIXED_DT, enemy);
+              enemy.update(FIXED_DT, player);
             }
-            enemy.update(dt, player);
-
-            // Continuously advance remote fighter (Host) animation clock & walkPhase so limbs never freeze
-            player.stateTimer += dt;
-            if (player.flash > 0) player.flash -= dt;
-            if (player.state === 'walk') player.walkPhase += dt * 11.5;
-            else if (player.state === 'idle') player.walkPhase += dt * 3.1;
-            const lk = 1 - Math.exp(-16 * rawDt);
+            // Gentle drift correction from 10Hz Host keyframes (only nudges if drift > 0.35m)
             if (net.targetP1) {
-              player.x += (net.targetP1.x - player.x) * lk;
-              player.y += (net.targetP1.y - player.y) * lk;
+              const d1x = net.targetP1.x - player.x;
+              if (Math.abs(d1x) > 0.35) player.x += d1x * 0.22;
+              const d1y = net.targetP1.y - player.y;
+              if (Math.abs(d1y) > 0.35) player.y += d1y * 0.22;
             }
-            player.syncRig(now * 0.001);
-            if (player.scarfCloth && player.rig.scarfAnchor) {
-              const wa = player.rig.scarfAnchor.getWorldPosition(player._tmpV1 || (player._tmpV1 = new THREE.Vector3()));
-              player.scarfCloth.step(dt, wa.x, wa.y, wa.z, player.facing, now * 0.001, false);
-            }
-            if (player.sashCloth && player.rig.sashAnchor) {
-              const wb = player.rig.sashAnchor.getWorldPosition(player._tmpV2 || (player._tmpV2 = new THREE.Vector3()));
-              player.sashCloth.step(dt, wb.x, wb.y, wb.z, player.facing, now * 0.001, false);
-            }
-
-            // Soft reconciliation only on meaningful drift (> 0.65m) so local Guest movement never snags
             if (net.targetP2) {
-              const driftX = net.targetP2.x - enemy.x;
-              if (Math.abs(driftX) > 0.65) enemy.x += driftX * 0.25;
-              if (Math.abs(net.targetP2.y - enemy.y) > 0.65) enemy.y += (net.targetP2.y - enemy.y) * 0.25;
+              const d2x = net.targetP2.x - enemy.x;
+              if (Math.abs(d2x) > 0.35) enemy.x += d2x * 0.22;
+              const d2y = net.targetP2.y - enemy.y;
+              if (Math.abs(d2y) > 0.35) enemy.y += d2y * 0.22;
             }
           }
         } else if (mode === 'roundEnd') {
@@ -4190,6 +4231,13 @@
     }
 
     if (net.active) {
+      net.fpsFrames++;
+      net.fpsTimer += rawDt;
+      if (net.fpsTimer >= 1.0) {
+        net.fps = Math.round(net.fpsFrames / net.fpsTimer);
+        net.fpsFrames = 0; net.fpsTimer = 0;
+        pingBadge.textContent = `PING: ${net.pingMs}ms • ${net.fps} FPS`;
+      }
       net.pingTimer += rawDt;
       if (net.pingTimer >= 2.0) {
         net.pingTimer = 0;
@@ -4197,7 +4245,7 @@
       }
       if (net.role === 'host') {
         net.stateAccum += rawDt;
-        if (net.stateAccum >= 1 / 25) {
+        if (net.stateAccum >= 1 / 10) {
           net.stateAccum = 0;
           const pack = (f) => ({ x: +f.x.toFixed(3), y: +f.y.toFixed(3), hp: f.hp, energy: f.energy, guard: Math.round(f.guard), state: f.state, moveName: f.moveName, comboStep: f.comboStep, facing: f.facing });
           netSend({ type: 'STATE', p1: pack(player), p2: pack(enemy), timer: roundTimer, pWins, eWins, roundNum, mode });

@@ -488,6 +488,23 @@
     .menu-btn.primary { padding: 10px 14px; }
     .mini-btn { padding: 7px 4px; }
   }
+
+  #game-frame {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    z-index: 120;
+    background: #090407;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.28s ease;
+  }
+  #game-frame.active {
+    opacity: 1;
+    pointer-events: auto;
+  }
 </style>
 </head>
 <body>
@@ -710,6 +727,7 @@
   </div>
 </div>
 
+<iframe id="game-frame" title="Shadow Blade 3D" allow="autoplay; fullscreen"></iframe>
 <div id="sb-toast"></div>
 
 <script>
@@ -810,13 +828,50 @@
   }
 
   // Bind main buttons
+  const gameFrame = document.getElementById('game-frame');
+  let gameLoadedMode = null;
+
+  function openGame(mode, stageIdx = 0) {
+    const url = mode === 'pvp' ? 'game.html?mode=pvp' : `game.html?mode=solo&stage=${stageIdx}`;
+    // Close any open lobby modals before revealing the game frame
+    closeModal('modal-pvp'); closeModal('modal-diff'); closeModal('modal-settings'); closeModal('modal-controls');
+    if (gameLoadedMode !== url) {
+      gameLoadedMode = url;
+      gameFrame.src = url;
+    } else if (gameFrame.contentWindow) {
+      gameFrame.contentWindow.postMessage({
+        source: 'ShadowBladeHome',
+        event: mode === 'pvp' ? 'pvpHost' : 'play',
+        payload: { stageIdx }
+      }, '*');
+    }
+    gameFrame.classList.add('active');
+    document.getElementById('sb-home-root').classList.add('hidden');
+  }
+
+  function returnFromGame() {
+    gameFrame.classList.remove('active');
+    document.getElementById('sb-home-root').classList.remove('hidden');
+    // Reset iframe cleanly so next launch starts fresh
+    setTimeout(() => {
+      if (!gameFrame.classList.contains('active')) {
+        gameFrame.src = 'about:blank';
+        gameLoadedMode = null;
+      }
+    }, 300);
+  }
+
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (d && d.source === 'ShadowBladeGame' && d.event === 'returnHome') {
+      returnFromGame();
+    }
+  });
+
   document.getElementById('sb-btn-play').addEventListener('click', () => {
     const diff = DIFFICULTIES.find(d => d.id === settings.difficulty) || DIFFICULTIES[0];
     emit('play', { mode: 'solo', stageIdx: diff.stageIdx, difficulty: diff.id, settings: Object.assign({}, settings) });
-    showToast(`Launching Solo vs ${diff.boss} (${diff.id})`);
-    if (window.parent === window && (!listeners.play || listeners.play.length === 0)) {
-      setTimeout(() => { window.location.href = `shadow_blade.html?mode=solo&stage=${diff.stageIdx}`; }, 220);
-    }
+    openGame('solo', diff.stageIdx);
   });
 
   document.getElementById('sb-btn-pvp').addEventListener('click', () => {
@@ -896,10 +951,7 @@
     document.getElementById('pvp-view-host').classList.remove('hidden');
     const wsUrl = document.getElementById('sb-ws-url').value.trim();
     emit('pvpHost', { roomId: currentCode, wsUrl });
-    showToast(`Room created: ${currentCode}`);
-    if (window.parent === window && (!listeners.pvpHost || listeners.pvpHost.length === 0)) {
-      setTimeout(() => { window.location.href = `shadow_blade.html?mode=pvp`; }, 320);
-    }
+    openGame('pvp');
   });
   document.getElementById('sb-copy-code').addEventListener('click', () => {
     navigator.clipboard?.writeText(currentCode).catch(() => {});
@@ -928,10 +980,7 @@
     }
     const wsUrl = document.getElementById('sb-ws-url').value.trim();
     emit('pvpJoin', { roomId: code, wsUrl });
-    showToast(`Joining ${code}...`);
-    if (window.parent === window && (!listeners.pvpJoin || listeners.pvpJoin.length === 0)) {
-      setTimeout(() => { window.location.href = `shadow_blade.html?mode=pvp`; }, 320);
-    }
+    openGame('pvp');
   });
 
   // Subtle falling sakura petals on 2D canvas

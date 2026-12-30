@@ -486,7 +486,7 @@
     <div class="title-logo" style="font-size:32px; margin-bottom:14px;">PAUSED</div>
     <div class="end-actions">
       <button id="btn-resume" class="cta-btn" style="margin-top:0; padding:10px 30px; font-size:13px;">RESUME</button>
-      <button id="btn-menu" class="secondary-btn">MENU</button>
+      <button id="btn-home" class="secondary-btn">HOME</button>
     </div>
   </div>
 
@@ -527,7 +527,7 @@
   <div id="disconnect-overlay" class="overlay hidden">
     <div class="title-logo" style="font-size:26px; margin-bottom:10px;">OPPONENT DISCONNECTED</div>
     <div class="stats-line" style="margin-bottom:14px;">The peer connection was lost.</div>
-    <button id="btn-dc-menu" class="cta-btn" style="margin-top:0; padding:10px 28px; font-size:12px;">MENU</button>
+    <button id="btn-dc-menu" class="cta-btn" style="margin-top:0; padding:10px 28px; font-size:12px;">HOME</button>
   </div>
 
   <!-- Opening Mode Transition Overlay -->
@@ -4602,7 +4602,7 @@
   });
   document.getElementById('btn-pause').addEventListener('click', togglePause);
   document.getElementById('btn-resume').addEventListener('click', togglePause);
-  document.getElementById('btn-menu').addEventListener('click', () => {
+  document.getElementById('btn-home').addEventListener('click', () => {
     mode = 'title'; pauseEl.classList.add('hidden'); hudEl.classList.add('hidden');
     touchEl.classList.add('hidden'); endEl.classList.add('hidden'); returnToHome();
     player.reset(-2.5, 1); enemy.reset(2.5, -1);
@@ -4743,16 +4743,12 @@
   document.getElementById('btn-next').addEventListener('click', () => startMatch(stageIdx < MASTERS.length - 1 ? stageIdx + 1 : 0));
 
   function returnToHome() {
+    try { netCleanup(false); } catch (e) {}
     if (window.parent && window.parent !== window) {
       window.parent.postMessage({ source: 'ShadowBladeGame', event: 'returnHome' }, '*');
       return;
     }
-    hudEl.classList.add('hidden'); touchEl.classList.add('hidden');
-    pauseEl.classList.add('hidden'); endEl.classList.add('hidden');
-    dcEl.classList.add('hidden'); pvpEl.classList.remove('hidden');
-    document.getElementById('pvp-choice').classList.remove('hidden');
-    document.getElementById('pvp-host-panel').classList.add('hidden');
-    document.getElementById('pvp-join-panel').classList.add('hidden');
+    window.location.href = 'index.html';
   }
 
   function launchSolo(idx = 0) {
